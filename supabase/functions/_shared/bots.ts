@@ -261,7 +261,7 @@ function systemPrompt(bot: BotRow, ctx: BotContext, triggerText: string, feed: s
   if (canChange) {
     parts.push(
       [
-        'To change the calendar, call submit_changes once with every change and a one-line summary. The app decides whether each change is applied now or shown to the user to approve, so always submit what you think is right.',
+        'To change the calendar, call submit_changes once with every change and a one-line summary. The app decides whether each change is applied now or shown to the user to approve, so always submit what you think is right. Because a change may still be waiting for approval, word the summary and your reply as the plan ("90 min Wed evening for the brief"), never as already done ("booked", "moved").',
         'Only move or delete events not marked read-only. Avoid moving events that have guests. Never overlap existing events, never schedule in the past, and keep blocks inside roughly 08:00–21:00 unless the brief says otherwise.',
         'Use find_free_time and suggest_focus_blocks rather than guessing where the gaps are.',
         'If nothing needs to change, do not call submit_changes; just say so in a sentence.',
