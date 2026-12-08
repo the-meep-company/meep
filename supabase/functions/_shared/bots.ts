@@ -676,6 +676,8 @@ export async function runBot(bot: BotRow, trigger: RunTrigger): Promise<RunResul
     let submitted: { summary: string; changes: StoredChange[] } | null = null;
     const reports: { title: string; body: string }[] = [];
     let week: WeekSummary | undefined;
+    const autoApply = (c: StoredChange) =>
+      !dryRun && (bot.trust === 'auto' || (bot.trust === 'ask_big' && isSmall(c, ctx.tz)));
 
     const onToolCall = async (call: ToolCall): Promise<string> => {
       const input = call.input as Record<string, any>;
@@ -714,7 +716,12 @@ export async function runBot(bot: BotRow, trigger: RunTrigger): Promise<RunResul
           return `Not accepted. Fix these and call submit_changes again with the full corrected list:\n${problems.join('\n')}`;
         }
         submitted = { summary: String(input.summary ?? '').trim() || 'Calendar changes', changes };
-        return `Accepted ${changes.length} change(s).`;
+        const now = changes.filter(autoApply).length;
+        const waiting = changes.length - now;
+        // Say which, so the reply doesn't claim a change the user hasn't approved yet.
+        return [now && `${now} change(s) will be applied now.`, waiting && `${waiting} change(s) will wait for the user to approve.`]
+          .filter(Boolean)
+          .join(' ');
       }
       if (call.name === 'report') {
         reports.push({ title: String(input.title ?? ''), body: String(input.body ?? '') });
@@ -745,8 +752,6 @@ export async function runBot(bot: BotRow, trigger: RunTrigger): Promise<RunResul
     }
     if (sub?.changes.length) {
       const day = zonedYmd(new Date(sub.changes[0].after?.start ?? sub.changes[0].before!.start), ctx.tz);
-      const autoApply = (c: StoredChange) =>
-        !dryRun && (bot.trust === 'auto' || (bot.trust === 'ask_big' && isSmall(c, ctx.tz)));
       const toApply = sub.changes.filter(autoApply);
       const toPropose = sub.changes.filter((c) => !autoApply(c));
 
