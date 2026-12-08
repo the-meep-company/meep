@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -18,6 +18,7 @@ import Animated, {
   useAnimatedScrollHandler,
   useAnimatedStyle,
   useSharedValue,
+  withSpring,
   withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
@@ -114,7 +115,7 @@ interface MonthViewProps {
 export default function MonthView({ onDayPress }: MonthViewProps) {
   const { theme } = useThemeStore();
   const tabClearance = useTabBarClearance();
-  const { selectedDate, setSelectedDate, setView, getEventsForDate, monthZoom, setMonthZoom } =
+  const { selectedDate, setSelectedDate, setView, getEventsForDate, monthZoom, setMonthZoom, goForward, goBack } =
     useCalendarStore();
   const { getActiveHabits } = useHabitStore();
   const activeHabits = getActiveHabits();
@@ -276,6 +277,74 @@ export default function MonthView({ onDayPress }: MonthViewProps) {
     [commitZoom],
   );
 
+  // ---- Swipe sideways to change month, at any zoom ----
+  // The month follows the finger; past the threshold it slides off, the store
+  // moves to the next month, and the new one slides in from the other side.
+  const slideX = useSharedValue(0);
+  const widthSV = useSharedValue(viewportWidth);
+  useEffect(() => {
+    widthSV.value = viewportWidth;
+  }, [viewportWidth, widthSV]);
+  /** Direction of a swipe whose new month hasn't rendered yet (+1 next, -1 previous). */
+  const pendingSlide = useRef(0);
+  const changeMonth = useCallback(
+    (dir: number) => {
+      pendingSlide.current = dir;
+      if (dir > 0) goForward();
+      else goBack();
+    },
+    [goForward, goBack],
+  );
+  const monthKey = monthStart.getTime();
+  useEffect(() => {
+    const dir = pendingSlide.current;
+    pendingSlide.current = 0;
+    anchorRow.value = -1;
+    scrollTo(scrollRef, 0, 0, false);
+    if (!dir) return;
+    // The new month rendered off screen (where the old one left); bring it in from the far side.
+    slideX.value = dir * widthSV.value;
+    slideX.value = withSpring(0, { damping: 30, stiffness: 300, overshootClamping: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monthKey]);
+
+  const swipe = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([-14, 14])
+        .failOffsetY([-12, 12])
+        .maxPointers(1)
+        .onUpdate((e) => {
+          slideX.value = e.translationX;
+        })
+        .onEnd((e) => {
+          const w = widthSV.value;
+          let dir = 0;
+          if (e.translationX < -w * 0.22 || e.velocityX < -500) dir = 1;
+          else if (e.translationX > w * 0.22 || e.velocityX > 500) dir = -1;
+          // A flick back the other way cancels.
+          if (dir === 1 && e.velocityX > 250) dir = 0;
+          if (dir === -1 && e.velocityX < -250) dir = 0;
+          if (dir === 0) {
+            slideX.value = withSpring(0, { damping: 30, stiffness: 300, overshootClamping: true });
+            return;
+          }
+          slideX.value = withTiming(-dir * w, { duration: 160 }, (finished) => {
+            if (finished) scheduleOnRN(changeMonth, dir);
+          });
+        }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [changeMonth],
+  );
+  const gestures = useMemo(() => Gesture.Race(pinch, swipe), [pinch, swipe]);
+  const slideStyle = useAnimatedStyle(() => {
+    const w = Math.max(1, widthSV.value);
+    return {
+      transform: [{ translateX: slideX.value }],
+      opacity: 1 - 0.5 * Math.min(1, Math.abs(slideX.value) / w),
+    };
+  });
+
   const onScroll = useAnimatedScrollHandler({
     onScroll: (e) => {
       scrollY.value = e.contentOffset.y;
@@ -321,107 +390,109 @@ export default function MonthView({ onDayPress }: MonthViewProps) {
         ))}
       </View>
 
-      <GestureDetector gesture={pinch}>
+      <GestureDetector gesture={gestures}>
         <View
           style={[styles.viewport, !viewportHeight && styles.hidden]}
           onLayout={onViewportLayout}
           collapsable={false}
         >
-          <Animated.ScrollView
-            ref={scrollRef}
-            onScroll={onScroll}
-            scrollEventThrottle={16}
-            scrollEnabled={level > 0}
-            contentContainerStyle={{ paddingBottom: tabClearance }}
-            showsVerticalScrollIndicator={false}
-          >
-            {rows.map((week, rowIdx) => (
-              <WeekRow
-                key={rowIdx}
-                z={z}
-                fill={fillSV}
-                extra={extras[rowIdx]}
-                borderColor={theme.colors.border}
-              >
-                {week.map((d, colIdx) => {
-                  const inMonth = isSameMonth(d, monthStart);
-                  const today = isToday(d);
-                  const selected = isSameDay(d, selectedDate);
-                  const events = eventsByRow[rowIdx][colIdx];
-                  const label = [
-                    format(d, 'EEEE d MMMM'),
-                    today ? 'today' : null,
-                    selected ? 'selected' : null,
-                    events.length > 0
-                      ? `${events.length} ${events.length === 1 ? 'event' : 'events'}`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(', ');
+          <Animated.View style={[styles.viewport, slideStyle]}>
+            <Animated.ScrollView
+              ref={scrollRef}
+              onScroll={onScroll}
+              scrollEventThrottle={16}
+              scrollEnabled={level > 0}
+              contentContainerStyle={{ paddingBottom: tabClearance }}
+              showsVerticalScrollIndicator={false}
+            >
+              {rows.map((week, rowIdx) => (
+                <WeekRow
+                  key={rowIdx}
+                  z={z}
+                  fill={fillSV}
+                  extra={extras[rowIdx]}
+                  borderColor={theme.colors.border}
+                >
+                  {week.map((d, colIdx) => {
+                    const inMonth = isSameMonth(d, monthStart);
+                    const today = isToday(d);
+                    const selected = isSameDay(d, selectedDate);
+                    const events = eventsByRow[rowIdx][colIdx];
+                    const label = [
+                      format(d, 'EEEE d MMMM'),
+                      today ? 'today' : null,
+                      selected ? 'selected' : null,
+                      events.length > 0
+                        ? `${events.length} ${events.length === 1 ? 'event' : 'events'}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(', ');
 
-                  return (
-                    <Pressable
-                      key={d.toISOString()}
-                      accessibilityRole="button"
-                      accessibilityLabel={label}
-                      accessibilityHint="Opens this day"
-                      onPress={() => handleDayPress(d)}
-                      style={({ pressed }) => [styles.dayCell, pressed && { opacity: 0.6 }]}
-                    >
-                      <DayNumber z={z}>
-                        <View
-                          style={[
-                            styles.dayCircle,
-                            today && { backgroundColor: theme.colors.primary },
-                            selected &&
-                              !today && {
-                                backgroundColor: theme.colors.primaryLight,
-                                borderWidth: 1.5,
-                                borderColor: theme.colors.primary,
-                              },
-                          ]}
-                        >
-                          <Text
+                    return (
+                      <Pressable
+                        key={d.toISOString()}
+                        accessibilityRole="button"
+                        accessibilityLabel={label}
+                        accessibilityHint="Opens this day"
+                        onPress={() => handleDayPress(d)}
+                        style={({ pressed }) => [styles.dayCell, pressed && { opacity: 0.6 }]}
+                      >
+                        <DayNumber z={z}>
+                          <View
                             style={[
-                              styles.dayNumber,
-                              {
-                                color: today
-                                  ? theme.colors.onPrimary
-                                  : inMonth
-                                  ? theme.colors.text
-                                  : theme.colors.textTertiary,
-                                fontWeight: today || selected ? '700' : '500',
-                              },
+                              styles.dayCircle,
+                              today && { backgroundColor: theme.colors.primary },
+                              selected &&
+                                !today && {
+                                  backgroundColor: theme.colors.primaryLight,
+                                  borderWidth: 1.5,
+                                  borderColor: theme.colors.primary,
+                                },
                             ]}
                           >
-                            {format(d, 'd')}
-                          </Text>
-                        </View>
-                      </DayNumber>
+                            <Text
+                              style={[
+                                styles.dayNumber,
+                                {
+                                  color: today
+                                    ? theme.colors.onPrimary
+                                    : inMonth
+                                    ? theme.colors.text
+                                    : theme.colors.textTertiary,
+                                  fontWeight: today || selected ? '700' : '500',
+                                },
+                              ]}
+                            >
+                              {format(d, 'd')}
+                            </Text>
+                          </View>
+                        </DayNumber>
 
-                      {events.length > 0 && (
-                        <View
-                          style={[styles.cellContent, { opacity: inMonth ? 1 : 0.5 }]}
-                          pointerEvents="none"
-                          {...decorative}
-                        >
-                          <MonthEvents
-                            events={events}
-                            z={z}
-                            width={pillWidth}
-                            shown={shownPerLevel(events.length)}
-                            level={level}
-                            textColor={theme.colors.text}
-                            mutedColor={theme.colors.textSecondary}
-                          />
-                        </View>
-                      )}
-                    </Pressable>
-                  );
-                })}
-              </WeekRow>
-            ))}
-          </Animated.ScrollView>
+                        {events.length > 0 && (
+                          <View
+                            style={[styles.cellContent, { opacity: inMonth ? 1 : 0.5 }]}
+                            pointerEvents="none"
+                            {...decorative}
+                          >
+                            <MonthEvents
+                              events={events}
+                              z={z}
+                              width={pillWidth}
+                              shown={shownPerLevel(events.length)}
+                              level={level}
+                              textColor={theme.colors.text}
+                              mutedColor={theme.colors.textSecondary}
+                            />
+                          </View>
+                        )}
+                      </Pressable>
+                    );
+                  })}
+                </WeekRow>
+              ))}
+            </Animated.ScrollView>
+          </Animated.View>
         </View>
       </GestureDetector>
     </View>
