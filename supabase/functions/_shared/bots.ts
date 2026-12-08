@@ -607,6 +607,16 @@ async function threadHistory(botId: string): Promise<Anthropic.Beta.BetaMessageP
   return msgs.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
 }
 
+/** Threads and cards show plain text, so drop the markdown the model adds anyway. "-" lists stay. */
+function plainText(text: string): string {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/__(.+?)__/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^(\s*)[*•]\s+/gm, '$1- ');
+}
+
 async function postToThread(bot: BotRow, content: string, markUnread: boolean): Promise<string> {
   const id = `bot_${crypto.randomUUID()}`;
   await admin.from('meeple_messages').insert({
@@ -724,7 +734,7 @@ export async function runBot(bot: BotRow, trigger: RunTrigger): Promise<RunResul
           .join(' ');
       }
       if (call.name === 'report') {
-        reports.push({ title: String(input.title ?? ''), body: String(input.body ?? '') });
+        reports.push({ title: plainText(String(input.title ?? '')), body: plainText(String(input.body ?? '')) });
         return 'Shown to the user.';
       }
       return 'Unknown tool.';
@@ -814,7 +824,7 @@ export async function runBot(bot: BotRow, trigger: RunTrigger): Promise<RunResul
     }
 
     // Chat turns always answer in the thread; background runs leave a line only when they did something.
-    let reply = result.refused ? "Sorry, that's not something I can help with." : result.text;
+    let reply = result.refused ? "Sorry, that's not something I can help with." : plainText(result.text);
     let replyMessageId: string | undefined;
     if (chat) {
       reply ||= feedItemIds.length ? "Done, it's in your feed." : 'Nothing to change.';
