@@ -30,7 +30,7 @@ export default function EventBlock({ event, style, compact, onPress }: EventBloc
 
   const label = [
     event.title,
-    `${format(startTime, 'h:mm a')} to ${format(endTime, 'h:mm a')}`,
+    event.allDay ? 'all day' : `${format(startTime, 'h:mm a')} to ${format(endTime, 'h:mm a')}`,
     isHabit ? 'recurring habit' : null,
     isAiPlaced && !isGoogle ? 'scheduled by AI' : null,
     isGoogle ? 'from Google Calendar, read only' : null,
@@ -49,51 +49,68 @@ export default function EventBlock({ event, style, compact, onPress }: EventBloc
         styles.container,
         {
           backgroundColor: event.color + (isHabit ? '18' : '22'),
-          borderLeftColor: event.color,
-          borderRadius: theme.borderRadius.sm,
+          borderRadius: theme.borderRadius.sm / 2,
           opacity: isHabit ? 0.9 : 1,
         },
-        isHabit && styles.habitBorder,
-        isAiPlaced && !isHabit && { borderStyle: 'dashed' as const, borderLeftColor: theme.colors.primary },
         style,
       ]}
     >
-      <View style={styles.titleRow}>
-        {isHabit && (
-          <FontAwesome name="refresh" size={10} color={event.color} style={styles.habitIcon} {...decorative} />
+      <View
+        style={[
+          styles.colorBar,
+          {
+            backgroundColor: isAiPlaced && !isHabit ? theme.colors.primary : event.color,
+            opacity: isHabit ? 0.5 : 1,
+          },
+        ]}
+        {...decorative}
+      />
+      <View style={styles.content}>
+        <View style={styles.titleRow}>
+          {isHabit && (
+            <FontAwesome name="refresh" size={10} color={event.color} style={styles.habitIcon} {...decorative} />
+          )}
+          <Text
+            style={[styles.title, { color: theme.colors.text, flex: 1 }]}
+            numberOfLines={compact ? 1 : 2}
+          >
+            {event.title}
+          </Text>
+          {isAiPlaced && !isGoogle && (
+            <FontAwesome name="magic" size={10} color={theme.colors.text} style={styles.aiIcon} {...decorative} />
+          )}
+          {isGoogle && (
+            <FontAwesome name="google" size={10} color={event.color} style={styles.googleIcon} {...decorative} />
+          )}
+        </View>
+        {!compact && (
+          <Text style={[styles.time, { color: theme.colors.textSecondary }]}>
+            {event.allDay
+              ? 'All day'
+              : `${format(startTime, 'h:mm a')} – ${format(endTime, 'h:mm a')}`}
+          </Text>
         )}
-        <Text
-          style={[styles.title, { color: theme.colors.text, flex: 1 }]}
-          numberOfLines={compact ? 1 : 2}
-        >
-          {event.title}
-        </Text>
-        {isAiPlaced && !isGoogle && (
-          <FontAwesome name="magic" size={10} color={theme.colors.text} style={styles.aiIcon} {...decorative} />
-        )}
-        {isGoogle && (
-          <FontAwesome name="google" size={10} color={event.color} style={styles.googleIcon} {...decorative} />
-        )}
-      </View>
-      {!compact && (
-        <Text style={[styles.time, { color: theme.colors.textSecondary }]}>
-          {format(startTime, 'h:mm a')} – {format(endTime, 'h:mm a')}
-        </Text>
-      )}
+        </View>
     </TouchableOpacity>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderLeftWidth: 3,
+    flexDirection: 'row',
+    padding: 4,
     marginVertical: 1,
     overflow: 'hidden',
   },
-  habitBorder: {
-    borderStyle: 'dashed',
+  colorBar: {
+    width: 3,
+    alignSelf: 'stretch',
+    borderRadius: 1.5,
+    marginRight: 6,
+  },
+  content: {
+    flex: 1,
+    justifyContent: 'center',
   },
   titleRow: {
     flexDirection: 'row',
