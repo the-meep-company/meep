@@ -7,13 +7,18 @@ import {
 } from 'date-fns';
 import type { CalendarEvent, CalendarView } from '@/types';
 
+export const MONTH_ZOOM_MAX = 3;
+
 interface CalendarState {
   // View state
   currentView: CalendarView;
   selectedDate: Date;
   events: CalendarEvent[];
+  /** Month view density, 0 (dots) … MONTH_ZOOM_MAX (detailed). Changed by pinching. */
+  monthZoom: number;
 
   // Actions
+  setMonthZoom: (level: number) => void;
   setView: (view: CalendarView) => void;
   setSelectedDate: (date: Date) => void;
   goToToday: () => void;
@@ -51,7 +56,10 @@ export const useCalendarStore = create<CalendarState>()(
       currentView: 'week',
       selectedDate: new Date(),
       events: [],
+      monthZoom: 0,
 
+      setMonthZoom: (level) =>
+        set({ monthZoom: Math.max(0, Math.min(MONTH_ZOOM_MAX, Math.round(level))) }),
       setView: (view) => set({ currentView: view }),
       setSelectedDate: (date) => set({ selectedDate: date }),
       goToToday: () => set({ selectedDate: new Date() }),
@@ -135,6 +143,7 @@ export const useCalendarStore = create<CalendarState>()(
       partialize: (state) => ({
         events: state.events,
         currentView: state.currentView,
+        monthZoom: state.monthZoom,
       }),
     }
   )
