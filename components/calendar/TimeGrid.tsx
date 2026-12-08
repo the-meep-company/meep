@@ -1,12 +1,10 @@
-import { Fragment, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
   useWindowDimensions,
-  type GestureResponderEvent,
   type LayoutChangeEvent,
   type ViewStyle,
 } from 'react-native';
@@ -20,6 +18,7 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import * as Haptics from 'expo-haptics';
 import { addDays, differenceInCalendarDays, differenceInMinutes, endOfDay, format, isToday, startOfDay } from 'date-fns';
 import { useThemeStore } from '@/stores/themeStore';
 import { useTabBarClearance } from '@/components/navigation/FloatingTabBar';
@@ -47,6 +46,17 @@ const SPRING = { damping: 32, stiffness: 320, mass: 1, overshootClamping: true }
 const COMMIT_FRACTION = 0.22;
 /** Flick speed (points/s) that commits regardless of distance. */
 const FLICK_VELOCITY = 450;
+/** Hold this long on the grid to start placing a new event. */
+const HOLD_MS = 320;
+/** New events snap to quarter hours and default to an hour long. */
+const SNAP_MIN = 15;
+const NEW_EVENT_MIN = 60;
+
+const formatClock = (minutes: number) => {
+  const h = Math.floor(minutes / 60);
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(minutes % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+};
 
 export const hourName = (hour: number) =>
   hour === 0 ? '12 AM' : hour < 12 ? `${hour} AM` : hour === 12 ? '12 PM' : `${hour - 12} PM`;
@@ -132,11 +142,100 @@ export default function TimeGrid(props: TimeGridProps) {
     visible.value = withSpring(visibleDays, SPRING);
   }, [visibleDays, committedVisible, visible]);
 
+  // ---- Press and hold on the grid to place a new event ----
+  // A box appears under the finger, follows it (snapping to quarter hours and
+  // across days), and letting go opens the new-event form at that time.
+  const ghostCol = useSharedValue(0);
+  const ghostMin = useSharedValue(0);
+  const ghostShown = useSharedValue(0);
+  const ghostTop = useSharedValue(0);
+  const [ghostLabel, setGhostLabel] = useState('');
+  const [scrollLocked, setScrollLocked] = useState(false);
+
+  const onHoldStart = useCallback(() => {
+    setScrollLocked(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+  }, []);
+  const onHoldMove = useCallback((minutes: number) => {
+    setGhostLabel(formatClock(minutes));
+    Haptics.selectionAsync().catch(() => {});
+  }, []);
+  // Parents pass a fresh handler each render; read it through a ref so the gestures stay stable.
+  const onTimeSlotPressRef = useRef(onTimeSlotPress);
+  onTimeSlotPressRef.current = onTimeSlotPress;
+  const onHoldEnd = useCallback(
+    (col: number, minutes: number, commit: boolean) => {
+      setScrollLocked(false);
+      if (!commit || !onTimeSlotPressRef.current) return;
+      const d = dayAt(base + col);
+      d.setHours(Math.floor(minutes / 60), minutes % 60, 0, 0);
+      onTimeSlotPressRef.current(d);
+    },
+    [base],
+  );
+
+  const holdGesture = useMemo(() => {
+    const place = (x: number, y: number) => {
+      'worklet';
+      const colW = gridWidth.value / visible.value;
+      const col = Math.floor(pos.value + x / colW);
+      // Centre the hour-long box on the finger, snapped to the quarter hour.
+      const raw = (y / hourHeight) * 60 - NEW_EVENT_MIN / 2;
+      const minutes = Math.max(
+        0,
+        Math.min(24 * 60 - NEW_EVENT_MIN, Math.round(raw / SNAP_MIN) * SNAP_MIN),
+      );
+      const changed = col !== ghostCol.value || minutes !== ghostMin.value;
+      ghostCol.value = col;
+      ghostMin.value = minutes;
+      const top = (minutes / 60) * hourHeight;
+      // Appear right under the finger, then glide between quarter hours.
+      if (ghostShown.value < 0.01) ghostTop.value = top;
+      else if (changed) ghostTop.value = withSpring(top, { damping: 26, stiffness: 420 });
+      return changed;
+    };
+    return Gesture.Pan()
+      .enabled(!!onTimeSlotPress)
+      .activateAfterLongPress(HOLD_MS)
+      .onStart((e) => {
+        cancelAnimation(ghostShown);
+        ghostShown.value = 0;
+        place(e.x, e.y);
+        ghostShown.value = withSpring(1, { damping: 18, stiffness: 260 });
+        scheduleOnRN(onHoldStart);
+        scheduleOnRN(onHoldMove, ghostMin.value);
+      })
+      .onUpdate((e) => {
+        if (place(e.x, e.y)) scheduleOnRN(onHoldMove, ghostMin.value);
+      })
+      .onEnd(() => {
+        scheduleOnRN(onHoldEnd, ghostCol.value, ghostMin.value, true);
+      })
+      .onFinalize((_e, success) => {
+        ghostShown.value = withTiming(0, { duration: success ? 260 : 150 });
+        if (!success) scheduleOnRN(onHoldEnd, ghostCol.value, ghostMin.value, false);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hourHeight, onHoldStart, onHoldMove, onHoldEnd, !!onTimeSlotPress]);
+
+  const ghostStyle = useAnimatedStyle(() => {
+    const colW = gridWidth.value / visible.value;
+    return {
+      left: ghostCol.value * colW + 2,
+      width: colW - 5,
+      top: ghostTop.value,
+      height: (NEW_EVENT_MIN / 60) * hourHeight,
+      opacity: ghostShown.value,
+      transform: [{ scale: 0.92 + 0.08 * ghostShown.value }],
+    };
+  });
+
   const gesture = useMemo(() => {
     const pan = Gesture.Pan()
       .activeOffsetX([-12, 12])
       .failOffsetY([-14, 14])
       .maxPointers(1)
+      .requireExternalGestureToFail(holdGesture)
       .onStart(() => {
         cancelAnimation(pos);
         dragStart.value = pos.value;
@@ -193,7 +292,7 @@ export default function TimeGrid(props: TimeGridProps) {
       });
     return Gesture.Race(pinch, pan);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stepDays, onSwipe, onVisibleDaysChange, pinchRange?.[0], pinchRange?.[1]]);
+  }, [stepDays, onSwipe, onVisibleDaysChange, pinchRange?.[0], pinchRange?.[1], holdGesture]);
 
   // ---- Which days to render: the visible page plus one page either side ----
   const maxVisible = Math.max(visibleDays, pinchRange?.[1] ?? 0);
@@ -230,14 +329,6 @@ export default function TimeGrid(props: TimeGridProps) {
 
   const onGridLayout = (e: LayoutChangeEvent) => {
     gridWidth.value = e.nativeEvent.layout.width;
-  };
-
-  const handleColumnPress = (day: Date) => (e: GestureResponderEvent) => {
-    if (!onTimeSlotPress) return;
-    const hour = Math.max(0, Math.min(23, Math.floor(e.nativeEvent.locationY / hourHeight)));
-    const d = new Date(day);
-    d.setHours(hour, 0, 0, 0);
-    onTimeSlotPress(d);
   };
 
   const eventStyle = (event: CalendarEvent, day: Date): ViewStyle => {
@@ -316,6 +407,7 @@ export default function TimeGrid(props: TimeGridProps) {
         {/* Time grid */}
         <ScrollView
           style={styles.container}
+          scrollEnabled={!scrollLocked}
           showsVerticalScrollIndicator={false}
           contentOffset={{ x: 0, y: 7 * hourHeight }}
           contentContainerStyle={{ paddingBottom: tabClearance }}
@@ -334,7 +426,8 @@ export default function TimeGrid(props: TimeGridProps) {
               ))}
             </View>
 
-            <View style={styles.clip} onLayout={onGridLayout}>
+            <GestureDetector gesture={holdGesture}>
+            <View style={styles.clip} onLayout={onGridLayout} collapsable={false}>
               {/* Hour lines don't move, so they sit outside the sliding strip */}
               {HOURS.map((hour) => (
                 <View
@@ -356,11 +449,17 @@ export default function TimeGrid(props: TimeGridProps) {
                     visible={visible}
                     style={[styles.dayColumn, { borderLeftColor: theme.colors.borderLight }]}
                   >
-                    <Pressable
+                    {/* Screen readers can't press and hold on a spot, so offer a plain button */}
+                    <View
                       style={StyleSheet.absoluteFill}
-                      onPress={handleColumnPress(date)}
+                      accessible={!!onTimeSlotPress}
                       accessibilityRole="button"
                       accessibilityLabel={`Add event on ${format(date, 'EEEE d MMMM')}`}
+                      onAccessibilityTap={() => {
+                        const d = new Date(date);
+                        d.setHours(9, 0, 0, 0);
+                        onTimeSlotPress?.(d);
+                      }}
                     />
                     {timedByDay[i].map((event) => (
                       <Fragment key={event.id}>{renderEvent(event, date, eventStyle(event, date))}</Fragment>
@@ -368,8 +467,27 @@ export default function TimeGrid(props: TimeGridProps) {
                     {isToday(date) && <NowIndicator hourHeight={hourHeight} color={theme.colors.error} />}
                   </Column>
                 ))}
+
+                {/* The box that follows a press-and-hold */}
+                <Animated.View
+                  pointerEvents="none"
+                  style={[
+                    styles.ghost,
+                    { backgroundColor: theme.colors.primary + '40', borderColor: theme.colors.primary },
+                    ghostStyle,
+                  ]}
+                  {...decorative}
+                >
+                  <Text style={[styles.ghostTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                    New Event
+                  </Text>
+                  <Text style={[styles.ghostTime, { color: theme.colors.text }]} numberOfLines={1}>
+                    {ghostLabel}
+                  </Text>
+                </Animated.View>
               </Animated.View>
             </View>
+            </GestureDetector>
           </View>
         </ScrollView>
       </View>
@@ -457,6 +575,27 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  ghost: {
+    position: 'absolute',
+    borderRadius: 6,
+    borderWidth: 1.5,
+    paddingHorizontal: 5,
+    paddingVertical: 3,
+    zIndex: 20,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  ghostTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  ghostTime: {
+    fontSize: 11,
+    marginTop: 1,
+    fontVariant: ['tabular-nums'],
   },
   nowIndicator: {
     position: 'absolute',

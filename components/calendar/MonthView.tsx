@@ -4,14 +4,14 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
   type LayoutChangeEvent,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
-  FadeIn,
-  FadeOut,
-  LayoutAnimationConfig,
+  Extrapolation,
   cancelAnimation,
+  interpolate,
   scrollTo,
   useAnimatedReaction,
   useAnimatedRef,
@@ -43,8 +43,9 @@ const DAY_INITIALS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
  *   2 — events are chips with their titles
  *   3 — rows grow to fit every event, with start times
  *
- * The pinch drives a continuous zoom value, so row heights track the fingers;
- * what's drawn inside the cells cross-fades as the zoom passes each level.
+ * The pinch drives a continuous zoom value, so row heights track the fingers,
+ * and each event is one pill that morphs along with it: dot → bar → chip →
+ * detailed chip, its title and time fading in as there's room for them.
  */
 type Zoom = 0 | 1 | 2 | 3;
 
@@ -68,8 +69,15 @@ const DETAIL_H = 44;
 const MORE_H = 14;
 const CELL_BOTTOM = 6;
 
-/** Viewport height from the last time the month was shown, so remounts lay out at full size at once. */
+/** Viewport size from the last time the month was shown, so remounts lay out at full size at once. */
 let lastViewportHeight = 0;
+let lastViewportWidth = 0;
+const CONTAINER_PAD = 2;
+const CONTENT_INSET = 1.5;
+const DOT = 6;
+const DOT_GAP = 3;
+const MAX_DOTS = 4;
+const LEVELS = [0, 1, 2, 3];
 
 /** How many of `total` items fit in `space`, leaving room for a "+N" line if they don't all fit. */
 function fitCount(space: number, itemHeight: number, total: number) {
@@ -140,6 +148,10 @@ export default function MonthView({ onDayPress }: MonthViewProps) {
 
   // ---- Sizing: at zoom 0 the weeks share the visible height exactly ----
   const [viewportHeight, setViewportHeight] = useState(lastViewportHeight);
+  const { width: windowWidth } = useWindowDimensions();
+  const [viewportWidth, setViewportWidth] = useState(lastViewportWidth || windowWidth - CONTAINER_PAD * 2);
+  /** Width events get inside a day cell. */
+  const pillWidth = viewportWidth / 7 - CONTENT_INSET * 2;
   const visibleHeight = Math.max(0, viewportHeight - tabClearance);
   const fill = viewportHeight ? visibleHeight / rows.length : ROW_MIN[0];
   // At zoom 3 a busy week grows to fit its busiest day.
@@ -283,77 +295,20 @@ export default function MonthView({ onDayPress }: MonthViewProps) {
   };
 
   const onViewportLayout = (e: LayoutChangeEvent) => {
-    const h = e.nativeEvent.layout.height;
+    const { height: h, width: w } = e.nativeEvent.layout;
     lastViewportHeight = h;
+    lastViewportWidth = w;
     setViewportHeight(h);
+    setViewportWidth(w);
   };
 
-  /** Height the content of `level` is laid out for (its settled row height). */
-  const contentSpace = levelHeight(level, fill) - HEADER_H - CELL_BOTTOM;
-
-  const renderEvents = (events: CalendarEvent[]) => {
-    if (level === 0) {
-      return (
-        <View style={styles.dotRow}>
-          {events.slice(0, 4).map((e, i) => (
-            <View key={i} style={[styles.dot, { backgroundColor: e.color }]} />
-          ))}
-        </View>
-      );
-    }
-
-    const more = (shown: number) =>
-      events.length > shown ? (
-        <Text style={[styles.more, { color: theme.colors.textSecondary }]} numberOfLines={1}>
-          +{events.length - shown}
-        </Text>
-      ) : null;
-
-    if (level === 1) {
-      const shown = fitCount(contentSpace, BAR_H + BAR_GAP, events.length);
-      return (
-        <View style={{ gap: BAR_GAP }}>
-          {events.slice(0, shown).map((e, i) => (
-            <View key={i} style={[styles.bar, { backgroundColor: e.color + 'AA' }]} />
-          ))}
-          {more(shown)}
-        </View>
-      );
-    }
-
-    const shown = level === 2 ? fitCount(contentSpace, CHIP_H + CHIP_GAP, events.length) : events.length;
-    return (
-      <View style={{ gap: CHIP_GAP }}>
-        {events.slice(0, shown).map((e, i) => (
-          <View
-            key={i}
-            style={[
-              level === 2 ? styles.chip : styles.chipDetailed,
-              { backgroundColor: e.color + (e.isHabit ? '22' : '33') },
-            ]}
-          >
-            <Text
-              style={[styles.chipTitle, { color: theme.colors.text }]}
-              numberOfLines={level === 2 ? 1 : 2}
-              maxFontSizeMultiplier={1.2}
-            >
-              {e.title}
-            </Text>
-            {level === 3 && !e.allDay && (
-              <Text
-                style={[styles.chipTime, { color: theme.colors.textSecondary }]}
-                numberOfLines={1}
-                maxFontSizeMultiplier={1.2}
-              >
-                {format(new Date(e.startTime), 'HH:mm')}
-              </Text>
-            )}
-          </View>
-        ))}
-        {more(shown)}
-      </View>
-    );
-  };
+  /** How many events each level has room for in a cell (the rest become "+N"). */
+  const shownPerLevel = (count: number): number[] => [
+    Math.min(MAX_DOTS, count),
+    fitCount(levelHeight(1, fill) - HEADER_H - CELL_BOTTOM, BAR_H + BAR_GAP, count),
+    fitCount(levelHeight(2, fill) - HEADER_H - CELL_BOTTOM, CHIP_H + CHIP_GAP, count),
+    count,
+  ];
 
   return (
     <View style={styles.container}>
@@ -372,98 +327,101 @@ export default function MonthView({ onDayPress }: MonthViewProps) {
           onLayout={onViewportLayout}
           collapsable={false}
         >
-          <LayoutAnimationConfig skipEntering>
-            <Animated.ScrollView
-              ref={scrollRef}
-              onScroll={onScroll}
-              scrollEventThrottle={16}
-              scrollEnabled={level > 0}
-              contentContainerStyle={{ paddingBottom: tabClearance }}
-              showsVerticalScrollIndicator={false}
-            >
-              {rows.map((week, rowIdx) => (
-                <WeekRow
-                  key={rowIdx}
-                  z={z}
-                  fill={fillSV}
-                  extra={extras[rowIdx]}
-                  borderColor={theme.colors.border}
-                >
-                  {week.map((d, colIdx) => {
-                    const inMonth = isSameMonth(d, monthStart);
-                    const today = isToday(d);
-                    const selected = isSameDay(d, selectedDate);
-                    const events = eventsByRow[rowIdx][colIdx];
-                    const label = [
-                      format(d, 'EEEE d MMMM'),
-                      today ? 'today' : null,
-                      selected ? 'selected' : null,
-                      events.length > 0
-                        ? `${events.length} ${events.length === 1 ? 'event' : 'events'}`
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(', ');
+          <Animated.ScrollView
+            ref={scrollRef}
+            onScroll={onScroll}
+            scrollEventThrottle={16}
+            scrollEnabled={level > 0}
+            contentContainerStyle={{ paddingBottom: tabClearance }}
+            showsVerticalScrollIndicator={false}
+          >
+            {rows.map((week, rowIdx) => (
+              <WeekRow
+                key={rowIdx}
+                z={z}
+                fill={fillSV}
+                extra={extras[rowIdx]}
+                borderColor={theme.colors.border}
+              >
+                {week.map((d, colIdx) => {
+                  const inMonth = isSameMonth(d, monthStart);
+                  const today = isToday(d);
+                  const selected = isSameDay(d, selectedDate);
+                  const events = eventsByRow[rowIdx][colIdx];
+                  const label = [
+                    format(d, 'EEEE d MMMM'),
+                    today ? 'today' : null,
+                    selected ? 'selected' : null,
+                    events.length > 0
+                      ? `${events.length} ${events.length === 1 ? 'event' : 'events'}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(', ');
 
-                    return (
-                      <Pressable
-                        key={d.toISOString()}
-                        accessibilityRole="button"
-                        accessibilityLabel={label}
-                        accessibilityHint="Opens this day"
-                        onPress={() => handleDayPress(d)}
-                        style={({ pressed }) => [styles.dayCell, pressed && { opacity: 0.6 }]}
-                      >
-                        <DayNumber z={z}>
-                          <View
+                  return (
+                    <Pressable
+                      key={d.toISOString()}
+                      accessibilityRole="button"
+                      accessibilityLabel={label}
+                      accessibilityHint="Opens this day"
+                      onPress={() => handleDayPress(d)}
+                      style={({ pressed }) => [styles.dayCell, pressed && { opacity: 0.6 }]}
+                    >
+                      <DayNumber z={z}>
+                        <View
+                          style={[
+                            styles.dayCircle,
+                            today && { backgroundColor: theme.colors.primary },
+                            selected &&
+                              !today && {
+                                backgroundColor: theme.colors.primaryLight,
+                                borderWidth: 1.5,
+                                borderColor: theme.colors.primary,
+                              },
+                          ]}
+                        >
+                          <Text
                             style={[
-                              styles.dayCircle,
-                              today && { backgroundColor: theme.colors.primary },
-                              selected &&
-                                !today && {
-                                  backgroundColor: theme.colors.primaryLight,
-                                  borderWidth: 1.5,
-                                  borderColor: theme.colors.primary,
-                                },
+                              styles.dayNumber,
+                              {
+                                color: today
+                                  ? theme.colors.onPrimary
+                                  : inMonth
+                                  ? theme.colors.text
+                                  : theme.colors.textTertiary,
+                                fontWeight: today || selected ? '700' : '500',
+                              },
                             ]}
                           >
-                            <Text
-                              style={[
-                                styles.dayNumber,
-                                {
-                                  color: today
-                                    ? theme.colors.onPrimary
-                                    : inMonth
-                                    ? theme.colors.text
-                                    : theme.colors.textTertiary,
-                                  fontWeight: today || selected ? '700' : '500',
-                                },
-                              ]}
-                            >
-                              {format(d, 'd')}
-                            </Text>
-                          </View>
-                        </DayNumber>
+                            {format(d, 'd')}
+                          </Text>
+                        </View>
+                      </DayNumber>
 
-                        {events.length > 0 && (
-                          // Keyed by level so the old density fades out over the new one.
-                          <Animated.View
-                            key={level}
-                            entering={FadeIn.duration(180)}
-                            exiting={FadeOut.duration(120)}
-                            style={[styles.cellContent, { opacity: inMonth ? 1 : 0.5 }]}
-                            {...decorative}
-                          >
-                            {renderEvents(events)}
-                          </Animated.View>
-                        )}
-                      </Pressable>
-                    );
-                  })}
-                </WeekRow>
-              ))}
-            </Animated.ScrollView>
-          </LayoutAnimationConfig>
+                      {events.length > 0 && (
+                        <View
+                          style={[styles.cellContent, { opacity: inMonth ? 1 : 0.5 }]}
+                          pointerEvents="none"
+                          {...decorative}
+                        >
+                          <MonthEvents
+                            events={events}
+                            z={z}
+                            width={pillWidth}
+                            shown={shownPerLevel(events.length)}
+                            level={level}
+                            textColor={theme.colors.text}
+                            mutedColor={theme.colors.textSecondary}
+                          />
+                        </View>
+                      )}
+                    </Pressable>
+                  );
+                })}
+              </WeekRow>
+            ))}
+          </Animated.ScrollView>
         </View>
       </GestureDetector>
     </View>
@@ -491,6 +449,151 @@ function WeekRow({
     <Animated.View style={[styles.weekRow, styles.weekDivider, { borderTopColor: borderColor }, style]}>
       {children}
     </Animated.View>
+  );
+}
+
+interface MonthEventsProps {
+  events: CalendarEvent[];
+  z: SharedValue<number>;
+  width: number;
+  /** Events with room at each zoom level. */
+  shown: number[];
+  level: Zoom;
+  textColor: string;
+  mutedColor: string;
+}
+
+/** A cell's events as pills that morph with the zoom, plus the "+N" overflow for each level. */
+function MonthEvents({ events, z, width, shown, level, textColor, mutedColor }: MonthEventsProps) {
+  return (
+    <>
+      {events.map((e, i) => (
+        <MorphPill
+          key={`${e.id}-${i}`}
+          event={e}
+          index={i}
+          z={z}
+          width={width}
+          shown={shown}
+          level={level}
+          textColor={textColor}
+          mutedColor={mutedColor}
+        />
+      ))}
+      {[1, 2].map((l) =>
+        events.length > shown[l] ? (
+          <MoreLabel
+            key={l}
+            z={z}
+            level={l}
+            top={shown[l] * (l === 1 ? BAR_H + BAR_GAP : CHIP_H + CHIP_GAP)}
+            count={events.length - shown[l]}
+            color={mutedColor}
+          />
+        ) : null,
+      )}
+    </>
+  );
+}
+
+function MorphPill({
+  event,
+  index: i,
+  z,
+  width,
+  shown,
+  level,
+  textColor,
+  mutedColor,
+}: Omit<MonthEventsProps, 'events'> & { event: CalendarEvent; index: number }) {
+  const [n0, n1, n2] = shown;
+  const habit = !!event.isHabit;
+  const animated = useAnimatedStyle(() => {
+    const zz = Math.max(0, Math.min(MONTH_ZOOM_MAX, z.value));
+    const dotsW = n0 * DOT + (n0 - 1) * DOT_GAP;
+    const dotX = i < n0 ? (width - dotsW) / 2 + i * (DOT + DOT_GAP) : (width - DOT) / 2;
+    const at = (values: number[]) => interpolate(zz, LEVELS, values, Extrapolation.CLAMP);
+    return {
+      width: at([DOT, width, width, width]),
+      height: at([DOT, BAR_H, CHIP_H, DETAIL_H]),
+      borderRadius: at([DOT / 2, BAR_H / 2, 5, 5]),
+      opacity: at([i < n0 ? 1 : 0, i < n1 ? 1 : 0, i < n2 ? 1 : 0, 1]),
+      transform: [
+        { translateX: at([dotX, 0, 0, 0]) },
+        {
+          translateY: at([
+            2,
+            i * (BAR_H + BAR_GAP),
+            i * (CHIP_H + CHIP_GAP),
+            i * (DETAIL_H + CHIP_GAP),
+          ]),
+        },
+      ],
+    };
+  }, [i, n0, n1, n2, width]);
+  // Solid dot → strong bar → tinted chip.
+  const fillStyle = useAnimatedStyle(
+    () => ({
+      opacity: interpolate(z.value, [0, 1, 2], [1, 0.67, habit ? 0.13 : 0.2], Extrapolation.CLAMP),
+    }),
+    [habit],
+  );
+  const titleStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(z.value, [1.35, 1.95], [0, 1], Extrapolation.CLAMP),
+  }));
+  const timeStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(z.value, [2.4, 2.95], [0, 1], Extrapolation.CLAMP),
+  }));
+
+  return (
+    <Animated.View style={[styles.pill, animated]}>
+      <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: event.color }, fillStyle]} />
+      {/* Fixed width so the text doesn't re-wrap every frame; the pill clips it */}
+      <View style={[styles.pillText, { width }]}>
+        <Animated.Text
+          style={[styles.chipTitle, { color: textColor }, titleStyle]}
+          numberOfLines={level >= 3 ? 2 : 1}
+          maxFontSizeMultiplier={1.2}
+        >
+          {event.title}
+        </Animated.Text>
+        {!event.allDay && (
+          <Animated.Text
+            style={[styles.chipTime, { color: mutedColor }, timeStyle]}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
+            {format(new Date(event.startTime), 'HH:mm')}
+          </Animated.Text>
+        )}
+      </View>
+    </Animated.View>
+  );
+}
+
+function MoreLabel({
+  z,
+  level,
+  top,
+  count,
+  color,
+}: {
+  z: SharedValue<number>;
+  level: number;
+  top: number;
+  count: number;
+  color: string;
+}) {
+  const style = useAnimatedStyle(
+    () => ({
+      opacity: interpolate(z.value, [level - 0.5, level, level + 0.5], [0, 1, 0], Extrapolation.CLAMP),
+    }),
+    [level],
+  );
+  return (
+    <Animated.Text style={[styles.more, { top, color }, style]} numberOfLines={1}>
+      +{count}
+    </Animated.Text>
   );
 }
 
@@ -557,36 +660,19 @@ const styles = StyleSheet.create({
     right: 1.5,
     bottom: 0,
   },
-  dotRow: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 3,
-    marginTop: 2,
-  },
-  dot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  bar: {
-    height: BAR_H,
-    borderRadius: BAR_H / 2,
-  },
-  chip: {
-    height: CHIP_H,
-    borderRadius: 5,
-    paddingHorizontal: 3,
-    justifyContent: 'center',
-  },
-  chipDetailed: {
-    height: DETAIL_H,
+  pill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
     overflow: 'hidden',
-    borderRadius: 5,
+  },
+  pillText: {
     paddingHorizontal: 3,
-    paddingVertical: 3,
+    paddingTop: 2.5,
   },
   chipTitle: {
     fontSize: 11,
+    lineHeight: 13,
     fontWeight: '600',
   },
   chipTime: {
@@ -595,6 +681,9 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   more: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
     fontSize: 10,
     lineHeight: MORE_H,
     textAlign: 'center',

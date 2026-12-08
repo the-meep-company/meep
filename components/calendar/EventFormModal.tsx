@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   StyleSheet, View, Text, TextInput, TouchableOpacity,
-  Modal, ScrollView, Platform,
+  Modal, ScrollView, Platform, KeyboardAvoidingView,
 } from 'react-native';
-import { format, addHours, setHours, setMinutes } from 'date-fns';
+import { addHours, startOfDay, addMinutes } from 'date-fns';
 import { useThemeStore } from '@/stores/themeStore';
 import { useSolidSurfaceColor } from '@/lib/glass';
 import { useCalendarStore } from '@/stores/calendarStore';
@@ -50,22 +50,40 @@ export default function EventFormModal({
 
   const [title, setTitle] = useState(editEvent?.title ?? '');
   const [description, setDescription] = useState(editEvent?.description ?? '');
-  const [startHour, setStartHour] = useState(
-    editEvent ? new Date(editEvent.startTime).getHours() : defaultStart.getHours()
+  // Times are minutes since midnight, so a slot picked at 9:15 keeps its quarter hour.
+  const minutesOf = (d: Date) => d.getHours() * 60 + d.getMinutes();
+  const [startMin, setStartMin] = useState(
+    minutesOf(editEvent ? new Date(editEvent.startTime) : defaultStart)
   );
-  const [endHour, setEndHour] = useState(
-    editEvent ? new Date(editEvent.endTime).getHours() : defaultEnd.getHours()
+  const [endMin, setEndMin] = useState(
+    minutesOf(editEvent ? new Date(editEvent.endTime) : defaultEnd)
   );
   const [selectedColor, setSelectedColor] = useState(
     editEvent?.color ?? EVENT_COLORS[0]
   );
 
+  // The modal stays mounted between uses, so reload the fields each time it opens.
+  useEffect(() => {
+    if (!visible) return;
+    const start = editEvent ? new Date(editEvent.startTime) : initialDate ?? new Date();
+    const end = editEvent ? new Date(editEvent.endTime) : addHours(start, 1);
+    setTitle(editEvent?.title ?? '');
+    setDescription(editEvent?.description ?? '');
+    setStartMin(minutesOf(start));
+    setEndMin(minutesOf(end));
+    setSelectedColor(editEvent?.color ?? EVENT_COLORS[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, editEvent, initialDate]);
+  const shift = (m: number, delta: number) => (m + delta + 24 * 60) % (24 * 60);
+
   const handleSave = () => {
     if (!title.trim()) return;
 
     const baseDate = initialDate ?? (editEvent ? new Date(editEvent.startTime) : new Date());
-    const startTime = setMinutes(setHours(baseDate, startHour), 0);
-    const endTime = setMinutes(setHours(baseDate, endHour), 0);
+    const startTime = addMinutes(startOfDay(baseDate), startMin);
+    let endTime = addMinutes(startOfDay(baseDate), endMin);
+    // An end at or before the start runs past midnight.
+    if (endTime <= startTime) endTime = addMinutes(endTime, 24 * 60);
 
     if (editEvent) {
       updateEvent(editEvent.id, {
@@ -121,8 +139,12 @@ export default function EventFormModal({
     onClose();
   };
 
-  const formatHour = (h: number) =>
-    h === 0 ? '12:00 AM' : h < 12 ? `${h}:00 AM` : h === 12 ? '12:00 PM' : `${h - 12}:00 PM`;
+  const formatHour = (m: number) => {
+    const h = Math.floor(m / 60);
+    const mm = String(m % 60).padStart(2, '0');
+    const h12 = h % 12 === 0 ? 12 : h % 12;
+    return `${h12}:${mm} ${h < 12 ? 'AM' : 'PM'}`;
+  };
 
   return (
     <Modal
@@ -131,7 +153,11 @@ export default function EventFormModal({
       transparent
       onRequestClose={resetAndClose}
     >
-      <View style={styles.overlay}>
+      {/* Lift the sheet above the keyboard instead of letting it cover the fields */}
+      <KeyboardAvoidingView
+        style={styles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
         <View
           accessibilityViewIsModal
           style={[
@@ -142,7 +168,7 @@ export default function EventFormModal({
             },
           ]}
         >
-          <ScrollView showsVerticalScrollIndicator={false}>
+          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             {/* Header */}
             <View style={styles.header}>
               <TouchableOpacity
@@ -230,9 +256,9 @@ export default function EventFormModal({
                 </Text>
                 <View style={styles.hourButtons}>
                   <TouchableOpacity
-                    onPress={() => setStartHour((h) => (h - 1 + 24) % 24)}
+                    onPress={() => setStartMin((m) => shift(m, -60))}
                     accessibilityRole="button"
-                    accessibilityLabel={`Start time one hour earlier, currently ${formatHour(startHour)}`}
+                    accessibilityLabel={`Start time one hour earlier, currently ${formatHour(startMin)}`}
                     hitSlop={hitSlopFor(24)}
                   >
                     <Text style={[styles.hourArrow, { color: theme.colors.primary }]}>
@@ -240,12 +266,12 @@ export default function EventFormModal({
                     </Text>
                   </TouchableOpacity>
                   <Text style={[styles.hourText, { color: theme.colors.text }]}>
-                    {formatHour(startHour)}
+                    {formatHour(startMin)}
                   </Text>
                   <TouchableOpacity
-                    onPress={() => setStartHour((h) => (h + 1) % 24)}
+                    onPress={() => setStartMin((m) => shift(m, 60))}
                     accessibilityRole="button"
-                    accessibilityLabel={`Start time one hour later, currently ${formatHour(startHour)}`}
+                    accessibilityLabel={`Start time one hour later, currently ${formatHour(startMin)}`}
                     hitSlop={hitSlopFor(24)}
                   >
                     <Text style={[styles.hourArrow, { color: theme.colors.primary }]}>
@@ -265,9 +291,9 @@ export default function EventFormModal({
                 </Text>
                 <View style={styles.hourButtons}>
                   <TouchableOpacity
-                    onPress={() => setEndHour((h) => (h - 1 + 24) % 24)}
+                    onPress={() => setEndMin((m) => shift(m, -60))}
                     accessibilityRole="button"
-                    accessibilityLabel={`End time one hour earlier, currently ${formatHour(endHour)}`}
+                    accessibilityLabel={`End time one hour earlier, currently ${formatHour(endMin)}`}
                     hitSlop={hitSlopFor(24)}
                   >
                     <Text style={[styles.hourArrow, { color: theme.colors.primary }]}>
@@ -275,12 +301,12 @@ export default function EventFormModal({
                     </Text>
                   </TouchableOpacity>
                   <Text style={[styles.hourText, { color: theme.colors.text }]}>
-                    {formatHour(endHour)}
+                    {formatHour(endMin)}
                   </Text>
                   <TouchableOpacity
-                    onPress={() => setEndHour((h) => (h + 1) % 24)}
+                    onPress={() => setEndMin((m) => shift(m, 60))}
                     accessibilityRole="button"
-                    accessibilityLabel={`End time one hour later, currently ${formatHour(endHour)}`}
+                    accessibilityLabel={`End time one hour later, currently ${formatHour(endMin)}`}
                     hitSlop={hitSlopFor(24)}
                   >
                     <Text style={[styles.hourArrow, { color: theme.colors.primary }]}>
@@ -344,7 +370,7 @@ export default function EventFormModal({
             )}
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
