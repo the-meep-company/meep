@@ -20,7 +20,8 @@ import ScheduleConfirmModal from '@/components/scheduling/ScheduleConfirmModal';
 import Card from '@/components/ui/Card';
 import IconButton from '@/components/ui/IconButton';
 import PillTabs from '@/components/ui/PillTabs';
-import ScreenHeader, { GlowAvatar } from '@/components/ui/ScreenHeader';
+import ScreenHeader from '@/components/ui/ScreenHeader';
+import UserAvatar from '@/components/ui/UserAvatar';
 import { DisplayTitle, SectionLabel } from '@/components/ui/Typography';
 import { decorative, hitSlopFor } from '@/lib/accessibility';
 import { useNativeGlass } from '@/lib/glass';
@@ -35,7 +36,6 @@ export default function TasksScreen() {
   const tabClearance = useTabBarClearance();
   const { filter, setFilter, getFilteredTasks } = useTaskStore();
   const allTasks = useTaskStore((s) => s.tasks);
-  const companionName = useSettingsStore((s) => s.companionName);
 
   const topLevel = allTasks.filter((t) => !t.parentTaskId);
   const doneCount = topLevel.filter((t) => t.status === 'done').length;
@@ -264,7 +264,7 @@ export default function TasksScreen() {
   return (
     <GlassBackground style={styles.container} centered>
       <ScreenHeader
-        left={<GlowAvatar initial={companionName || 'M'} />}
+        left={<UserAvatar />}
         right={
           <>
             <IconButton

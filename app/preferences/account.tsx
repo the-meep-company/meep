@@ -1,13 +1,29 @@
-import { Alert, Platform } from 'react-native';
+import { Alert, Platform, StyleSheet, Text, View } from 'react-native';
 import { useThemeStore } from '@/stores/themeStore';
 import { useAuthStore } from '@/stores/authStore';
+import { useSettingsStore } from '@/stores/settingsStore';
 import SettingsPage from '@/components/settings/SettingsPage';
+import UserAvatar from '@/components/ui/UserAvatar';
 import { SettingsGroup, SettingsRow, SettingsSection } from '@/components/ui/Settings';
+import { pickProfilePhoto } from '@/lib/photoPicker';
+import { displayName, googlePhotoUrl } from '@/lib/profilePhoto';
 
-/** Who's signed in, and signing in or out. */
+/** Who's signed in, their profile photo, and signing in or out. */
 export default function AccountScreen() {
   const { theme } = useThemeStore();
   const { user, signOut } = useAuthStore();
+  const { customAvatarUri, setCustomAvatar } = useSettingsStore();
+  const hasGooglePhoto = !!googlePhotoUrl(user);
+  const name = displayName(user);
+
+  const choosePhoto = async () => {
+    try {
+      const uri = await pickProfilePhoto();
+      if (uri) setCustomAvatar(uri);
+    } catch {
+      Alert.alert('Couldn’t use that photo', 'Please try a different image.');
+    }
+  };
 
   const confirmSignOut = () => {
     // react-native-web's Alert is a no-op, so the browser's own dialog confirms there.
@@ -23,6 +39,38 @@ export default function AccountScreen() {
 
   return (
     <SettingsPage title="Account">
+      <View style={styles.profile}>
+        <UserAvatar size={88} />
+        {name ? <Text style={[styles.name, { color: theme.colors.text }]}>{name}</Text> : null}
+      </View>
+
+      <SettingsSection label="Profile photo">
+        <SettingsGroup>
+          <SettingsRow
+            kind="button"
+            testID="choose-profile-photo"
+            icon="camera"
+            title={customAvatarUri ? 'Change photo' : 'Choose a photo'}
+            description={
+              hasGooglePhoto && !customAvatarUri
+                ? 'Using your Google photo. A photo you choose stays in Meep and isn’t sent to Google.'
+                : 'Only used in Meep.'
+            }
+            onPress={choosePhoto}
+          />
+          {customAvatarUri ? (
+            <SettingsRow
+              kind="button"
+              testID="reset-profile-photo"
+              title={hasGooglePhoto ? 'Use my Google photo' : 'Remove photo'}
+              tone={hasGooglePhoto ? theme.colors.accent : theme.colors.error}
+              chevron={false}
+              onPress={() => setCustomAvatar(null)}
+            />
+          ) : null}
+        </SettingsGroup>
+      </SettingsSection>
+
       <SettingsSection>
         <SettingsGroup>
           {user ? (
@@ -64,3 +112,8 @@ export default function AccountScreen() {
     </SettingsPage>
   );
 }
+
+const styles = StyleSheet.create({
+  profile: { alignItems: 'center', gap: 10, marginTop: 8, marginBottom: 8 },
+  name: { fontSize: 20, fontWeight: '600' },
+});

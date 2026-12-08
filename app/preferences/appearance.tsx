@@ -10,7 +10,7 @@ import Card from '@/components/ui/Card';
 import Slider from '@/components/ui/Slider';
 import { SettingsGroup, SettingsRow, SettingsSection } from '@/components/ui/Settings';
 import { BACKGROUND_PRESETS } from '@/lib/backgrounds';
-import { pickBackgroundPhoto } from '@/lib/backgroundPhoto';
+import { pickBackgroundPhoto } from '@/lib/photoPicker';
 import { GLASS_PRESETS, GLASS_STYLE_ORDER } from '@/lib/glass';
 import { ACCENT_PRESETS, HUE_SPECTRUM, hueToAccent } from '@/lib/accent';
 import { a11yState, decorative } from '@/lib/accessibility';
