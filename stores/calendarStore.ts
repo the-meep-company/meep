@@ -16,9 +16,12 @@ interface CalendarState {
   events: CalendarEvent[];
   /** Month view density, 0 (dots) … MONTH_ZOOM_MAX (detailed). Changed by pinching. */
   monthZoom: number;
+  /** Days shown side by side in the day view (1, or 2 for the split view). Changed by pinching. */
+  dayColumns: 1 | 2;
 
   // Actions
   setMonthZoom: (level: number) => void;
+  setDayColumns: (columns: 1 | 2) => void;
   setView: (view: CalendarView) => void;
   setSelectedDate: (date: Date) => void;
   goToToday: () => void;
@@ -57,9 +60,11 @@ export const useCalendarStore = create<CalendarState>()(
       selectedDate: new Date(),
       events: [],
       monthZoom: 0,
+      dayColumns: 1,
 
       setMonthZoom: (level) =>
         set({ monthZoom: Math.max(0, Math.min(MONTH_ZOOM_MAX, Math.round(level))) }),
+      setDayColumns: (columns) => set({ dayColumns: columns }),
       setView: (view) => set({ currentView: view }),
       setSelectedDate: (date) => set({ selectedDate: date }),
       goToToday: () => set({ selectedDate: new Date() }),
@@ -144,6 +149,7 @@ export const useCalendarStore = create<CalendarState>()(
         events: state.events,
         currentView: state.currentView,
         monthZoom: state.monthZoom,
+        dayColumns: state.dayColumns,
       }),
     }
   )

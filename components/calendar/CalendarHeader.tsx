@@ -17,7 +17,20 @@ const VIEW_OPTIONS: { value: CalendarView; label: string }[] = [
 ];
 
 /** Two-tone heading for the current range, e.g. "2026 / October". */
-function rangeTitle(view: CalendarView, date: Date): { lead: string; title: string } {
+function rangeTitle(
+  view: CalendarView,
+  date: Date,
+  dayColumns: number,
+): { lead: string; title: string } {
+  if (view === 'day' && dayColumns === 2) {
+    const next = addDays(date, 1);
+    return {
+      lead: `${format(date, 'EEE')} – ${format(next, 'EEE')}`,
+      title: isSameMonth(date, next)
+        ? `${format(date, 'd')}–${format(next, 'd MMMM')}`
+        : `${format(date, 'd MMM')} – ${format(next, 'd MMM')}`,
+    };
+  }
   if (view === 'day') return { lead: format(date, 'EEEE'), title: format(date, 'd MMMM') };
   if (view === 'week') {
     const start = startOfWeek(date, { weekStartsOn: 1 });
@@ -34,12 +47,12 @@ function rangeTitle(view: CalendarView, date: Date): { lead: string; title: stri
 
 export default function CalendarHeader() {
   const { theme } = useThemeStore();
-  const { currentView, selectedDate, setView, goBack, goForward, goToToday } =
+  const { currentView, selectedDate, dayColumns, setView, goBack, goForward, goToToday } =
     useCalendarStore();
   const { syncState, googleCalendars } = useSyncStore();
   const companionName = useSettingsStore((s) => s.companionName);
   const syncing = googleCalendars.length > 0 && syncState.isSyncing;
-  const { lead, title } = rangeTitle(currentView, selectedDate);
+  const { lead, title } = rangeTitle(currentView, selectedDate, dayColumns);
 
   return (
     <View>

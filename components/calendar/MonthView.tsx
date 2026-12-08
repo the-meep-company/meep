@@ -1,16 +1,27 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  LayoutAnimation,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
   type LayoutChangeEvent,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, {
+  FadeIn,
+  FadeOut,
+  LayoutAnimationConfig,
+  cancelAnimation,
+  scrollTo,
+  useAnimatedReaction,
+  useAnimatedRef,
+  useAnimatedScrollHandler,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+  type SharedValue,
+} from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import {
   startOfMonth, endOfMonth, startOfWeek, endOfWeek,
   addDays, format, isSameMonth, isSameDay, isToday,
@@ -31,25 +42,34 @@ const DAY_INITIALS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
  *   1 — taller rows, events are thin colour bars
  *   2 — events are chips with their titles
  *   3 — rows grow to fit every event, with start times
+ *
+ * The pinch drives a continuous zoom value, so row heights track the fingers;
+ * what's drawn inside the cells cross-fades as the zoom passes each level.
  */
 type Zoom = 0 | 1 | 2 | 3;
 
-/** How much the pinch has to scale before stepping to the next zoom level. */
-const PINCH_STEP = 1.35;
+/** How much the pinch has to scale to move one whole zoom level. */
+const PINCH_STEP = 1.45;
 /** Row height relative to the "fill the screen" height, and its floor, per level. */
 const ROW_SCALE = [1, 1.4, 1.9, 2.4];
 const ROW_MIN = [56, 96, 132, 170];
 
-const CIRCLE = [34, 30, 30, 30];
+const CIRCLE = 34;
 const CELL_TOP = 6;
 /** Space taken by the day number before any events. */
-const headerHeight = (zoom: Zoom) => CELL_TOP + CIRCLE[zoom] + 4;
+const HEADER_H = CELL_TOP + CIRCLE + 4;
 
 const BAR_H = 5;
 const BAR_GAP = 3;
 const CHIP_H = 18;
 const CHIP_GAP = 3;
+/** Zoom 3 chips: two title lines and a time line. */
+const DETAIL_H = 44;
 const MORE_H = 14;
+const CELL_BOTTOM = 6;
+
+/** Viewport height from the last time the month was shown, so remounts lay out at full size at once. */
+let lastViewportHeight = 0;
 
 /** How many of `total` items fit in `space`, leaving room for a "+N" line if they don't all fit. */
 function fitCount(space: number, itemHeight: number, total: number) {
@@ -64,6 +84,21 @@ function sortEvents(events: CalendarEvent[]) {
   });
 }
 
+function levelHeight(level: number, fill: number) {
+  'worklet';
+  return Math.max(ROW_MIN[level], fill * ROW_SCALE[level]);
+}
+
+/** Height of a week row at continuous zoom `z`; `extra` is what that row needs beyond the zoom-3 height. */
+function rowHeightAt(z: number, fill: number, extra: number) {
+  'worklet';
+  const lo = Math.max(0, Math.min(MONTH_ZOOM_MAX, Math.floor(z)));
+  const hi = Math.min(MONTH_ZOOM_MAX, lo + 1);
+  const t = Math.max(0, Math.min(1, z - lo));
+  const h = levelHeight(lo, fill) + (levelHeight(hi, fill) - levelHeight(lo, fill)) * t;
+  return h + extra * Math.max(0, Math.min(1, z - 2));
+}
+
 interface MonthViewProps {
   onDayPress?: (date: Date) => void;
 }
@@ -75,7 +110,9 @@ export default function MonthView({ onDayPress }: MonthViewProps) {
     useCalendarStore();
   const { getActiveHabits } = useHabitStore();
   const activeHabits = getActiveHabits();
-  const zoom = Math.max(0, Math.min(MONTH_ZOOM_MAX, monthZoom)) as Zoom;
+  const storedZoom = Math.max(0, Math.min(MONTH_ZOOM_MAX, monthZoom)) as Zoom;
+  /** The level whose content is drawn; follows the pinch as it passes each midpoint. */
+  const [level, setLevel] = useState<Zoom>(storedZoom);
 
   const monthStart = startOfMonth(selectedDate);
   const rows = useMemo(() => {
@@ -95,69 +132,146 @@ export default function MonthView({ onDayPress }: MonthViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monthStart.getTime()]);
 
+  const eventsByRow = rows.map((week) =>
+    week.map((d) =>
+      sortEvents([...getEventsForDate(d), ...generateHabitEventsForDate(activeHabits, d)]),
+    ),
+  );
+
   // ---- Sizing: at zoom 0 the weeks share the visible height exactly ----
-  const [viewportHeight, setViewportHeight] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(lastViewportHeight);
   const visibleHeight = Math.max(0, viewportHeight - tabClearance);
-  const fillHeight = viewportHeight ? visibleHeight / rows.length : ROW_MIN[0];
-  const rowHeight = Math.max(ROW_MIN[zoom], fillHeight * ROW_SCALE[zoom]);
+  const fill = viewportHeight ? visibleHeight / rows.length : ROW_MIN[0];
+  // At zoom 3 a busy week grows to fit its busiest day.
+  const extras = eventsByRow.map((week) => {
+    const busiest = Math.max(0, ...week.map((events) => events.length));
+    const needed = HEADER_H + busiest * (DETAIL_H + CHIP_GAP) + CELL_BOTTOM;
+    return Math.max(0, needed - levelHeight(3, fill));
+  });
 
-  // ---- Pinch to zoom, keeping the week under the fingers in place ----
-  const scrollRef = useRef<ScrollView>(null);
-  const scrollY = useRef(0);
-  const rowLayouts = useRef<{ y: number; height: number }[]>([]);
-  rowLayouts.current.length = rows.length; // drop a stale 6th week when the month has 5
-  const pinchBase = useRef<number>(zoom);
-  const zoomRef = useRef<number>(zoom);
-  zoomRef.current = zoom;
-  /** Row index + fraction within it that should stay under the pinch focal point. */
-  const anchor = useRef<{ row: number; fraction: number; focalY: number } | null>(null);
+  const z = useSharedValue<number>(storedZoom);
+  const fillSV = useSharedValue(fill);
+  const extrasSV = useSharedValue<number[]>(extras);
+  const viewportSV = useSharedValue(viewportHeight);
+  const scrollY = useSharedValue(0);
+  const levelSV = useSharedValue<number>(storedZoom);
+  /** The level z is at or heading to. */
+  const zTarget = useSharedValue<number>(storedZoom);
+  // The stored zoom can arrive after mount (persisted state hydrating): jump to it.
+  useEffect(() => {
+    if (zTarget.value === storedZoom) return;
+    zTarget.value = storedZoom;
+    cancelAnimation(z);
+    z.value = storedZoom;
+    levelSV.value = storedZoom;
+    setLevel(storedZoom);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storedZoom]);
+  const extrasKey = extras.join(',');
+  useEffect(() => {
+    fillSV.value = fill;
+    viewportSV.value = viewportHeight;
+    extrasSV.value = extras;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fill, viewportHeight, extrasKey]);
 
-  const changeZoom = useCallback(
-    (next: number, focalY: number) => {
-      const contentY = scrollY.current + focalY;
-      const layouts = rowLayouts.current;
-      let row = layouts.findIndex((l) => l && contentY >= l.y && contentY < l.y + l.height);
-      if (row < 0) row = contentY < 0 ? 0 : layouts.length - 1;
-      const l = layouts[row];
-      anchor.current = l
-        ? { row, fraction: (contentY - l.y) / l.height, focalY }
-        : null;
-      LayoutAnimation.configureNext(LayoutAnimation.create(220, 'easeInEaseOut', 'opacity'));
-      setMonthZoom(next);
+  // ---- Pinch: zoom tracks the fingers; the point under them stays put ----
+  const scrollRef = useAnimatedRef<Animated.ScrollView>();
+  const pinchBase = useSharedValue(0);
+  const anchorRow = useSharedValue(-1);
+  const anchorFraction = useSharedValue(0);
+  const focalY = useSharedValue(0);
+
+  const commitZoom = useCallback((next: number) => setMonthZoom(next), [setMonthZoom]);
+  const showLevel = useCallback((next: number) => setLevel(next as Zoom), []);
+
+  // Keep the anchored point under the fingers whenever the zoom moves (during
+  // the pinch and while it settles on a level).
+  useAnimatedReaction(
+    () => z.value,
+    (zoom) => {
+      if (anchorRow.value < 0) return;
+      const ex = extrasSV.value;
+      let top = 0;
+      let total = 0;
+      for (let i = 0; i < ex.length; i++) {
+        const h = rowHeightAt(zoom, fillSV.value, ex[i]);
+        if (i < anchorRow.value) top += h;
+        total += h;
+      }
+      const h = rowHeightAt(zoom, fillSV.value, ex[anchorRow.value] ?? 0);
+      const maxY = Math.max(0, total + tabClearance - viewportSV.value);
+      const y = Math.max(0, Math.min(maxY, top + anchorFraction.value * h - focalY.value));
+      scrollTo(scrollRef, 0, y, false);
+
+      const rounded = Math.round(zoom);
+      if (rounded !== levelSV.value) {
+        levelSV.value = rounded;
+        scheduleOnRN(showLevel, rounded);
+      }
     },
-    [setMonthZoom]
+    [tabClearance],
   );
 
   const pinch = useMemo(
     () =>
       Gesture.Pinch()
-        .runOnJS(true)
-        .onStart(() => {
-          pinchBase.current = zoomRef.current;
+        .onStart((e) => {
+          cancelAnimation(z);
+          pinchBase.value = z.value;
+          focalY.value = e.focalY;
+          // Which row (and how far into it) is under the fingers right now.
+          const contentY = scrollY.value + e.focalY;
+          const ex = extrasSV.value;
+          let top = 0;
+          let row = ex.length - 1;
+          let fraction = 1;
+          for (let i = 0; i < ex.length; i++) {
+            const h = rowHeightAt(z.value, fillSV.value, ex[i]);
+            if (contentY < top + h) {
+              row = i;
+              fraction = Math.max(0, (contentY - top) / h);
+              break;
+            }
+            top += h;
+          }
+          anchorRow.value = row;
+          anchorFraction.value = fraction;
         })
         .onUpdate((e) => {
-          const steps =
-            e.scale >= 1
-              ? Math.floor(Math.log(e.scale) / Math.log(PINCH_STEP))
-              : -Math.floor(Math.log(1 / e.scale) / Math.log(PINCH_STEP));
-          const target = Math.max(0, Math.min(MONTH_ZOOM_MAX, pinchBase.current + steps));
-          if (target !== zoomRef.current) {
-            zoomRef.current = target;
-            changeZoom(target, e.focalY);
-          }
+          focalY.value = e.focalY;
+          const raw = pinchBase.value + Math.log(e.scale) / Math.log(PINCH_STEP);
+          // A little give past either end, so it feels elastic rather than stuck.
+          z.value = raw < 0
+            ? Math.max(-0.15, raw * 0.3)
+            : raw > MONTH_ZOOM_MAX
+            ? Math.min(MONTH_ZOOM_MAX + 0.15, MONTH_ZOOM_MAX + (raw - MONTH_ZOOM_MAX) * 0.3)
+            : raw;
+        })
+        .onEnd((e) => {
+          let target = Math.round(z.value);
+          // A quick flick of the fingers carries on to the next level.
+          if (e.velocity > 0.6) target = Math.ceil(z.value - 0.1);
+          if (e.velocity < -0.6) target = Math.floor(z.value + 0.1);
+          target = Math.max(0, Math.min(MONTH_ZOOM_MAX, target));
+          zTarget.value = target;
+          z.value = withTiming(target, { duration: 220 }, (finished) => {
+            if (finished) anchorRow.value = -1;
+          });
+          scheduleOnRN(commitZoom, target);
         }),
-    [changeZoom]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commitZoom],
   );
 
-  const restoreAnchor = () => {
-    const a = anchor.current;
-    if (!a) return;
-    const l = rowLayouts.current[a.row];
-    if (!l) return;
-    anchor.current = null;
-    const y = Math.max(0, l.y + a.fraction * l.height - a.focalY);
-    scrollRef.current?.scrollTo({ y, animated: false });
-  };
+  const onScroll = useAnimatedScrollHandler({
+    onScroll: (e) => {
+      scrollY.value = e.contentOffset.y;
+    },
+    onBeginDrag: () => {
+      anchorRow.value = -1;
+    },
+  });
 
   const handleDayPress = (d: Date) => {
     setSelectedDate(d);
@@ -168,19 +282,19 @@ export default function MonthView({ onDayPress }: MonthViewProps) {
     }
   };
 
-  const onViewportLayout = (e: LayoutChangeEvent) =>
-    setViewportHeight(e.nativeEvent.layout.height);
-  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    scrollY.current = e.nativeEvent.contentOffset.y;
+  const onViewportLayout = (e: LayoutChangeEvent) => {
+    const h = e.nativeEvent.layout.height;
+    lastViewportHeight = h;
+    setViewportHeight(h);
   };
 
-  const renderEvents = (events: CalendarEvent[], inMonth: boolean) => {
-    const space = rowHeight - headerHeight(zoom) - 4;
-    const dim = inMonth ? 1 : 0.5;
+  /** Height the content of `level` is laid out for (its settled row height). */
+  const contentSpace = levelHeight(level, fill) - HEADER_H - CELL_BOTTOM;
 
-    if (zoom === 0) {
+  const renderEvents = (events: CalendarEvent[]) => {
+    if (level === 0) {
       return (
-        <View style={[styles.dotRow, { opacity: dim }]} {...decorative}>
+        <View style={styles.dotRow}>
           {events.slice(0, 4).map((e, i) => (
             <View key={i} style={[styles.dot, { backgroundColor: e.color }]} />
           ))}
@@ -195,10 +309,10 @@ export default function MonthView({ onDayPress }: MonthViewProps) {
         </Text>
       ) : null;
 
-    if (zoom === 1) {
-      const shown = fitCount(space, BAR_H + BAR_GAP, events.length);
+    if (level === 1) {
+      const shown = fitCount(contentSpace, BAR_H + BAR_GAP, events.length);
       return (
-        <View style={[styles.stack, { gap: BAR_GAP, opacity: dim }]} {...decorative}>
+        <View style={{ gap: BAR_GAP }}>
           {events.slice(0, shown).map((e, i) => (
             <View key={i} style={[styles.bar, { backgroundColor: e.color + 'AA' }]} />
           ))}
@@ -207,25 +321,30 @@ export default function MonthView({ onDayPress }: MonthViewProps) {
       );
     }
 
-    const shown = zoom === 2 ? fitCount(space, CHIP_H + CHIP_GAP, events.length) : events.length;
+    const shown = level === 2 ? fitCount(contentSpace, CHIP_H + CHIP_GAP, events.length) : events.length;
     return (
-      <View style={[styles.stack, { gap: CHIP_GAP, opacity: dim }]} {...decorative}>
+      <View style={{ gap: CHIP_GAP }}>
         {events.slice(0, shown).map((e, i) => (
           <View
             key={i}
             style={[
-              zoom === 2 ? styles.chip : styles.chipDetailed,
+              level === 2 ? styles.chip : styles.chipDetailed,
               { backgroundColor: e.color + (e.isHabit ? '22' : '33') },
             ]}
           >
             <Text
               style={[styles.chipTitle, { color: theme.colors.text }]}
-              numberOfLines={zoom === 2 ? 1 : 2}
+              numberOfLines={level === 2 ? 1 : 2}
+              maxFontSizeMultiplier={1.2}
             >
               {e.title}
             </Text>
-            {zoom === 3 && !e.allDay && (
-              <Text style={[styles.chipTime, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+            {level === 3 && !e.allDay && (
+              <Text
+                style={[styles.chipTime, { color: theme.colors.textSecondary }]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
+              >
                 {format(new Date(e.startTime), 'HH:mm')}
               </Text>
             )}
@@ -248,103 +367,140 @@ export default function MonthView({ onDayPress }: MonthViewProps) {
       </View>
 
       <GestureDetector gesture={pinch}>
-        <View style={styles.viewport} onLayout={onViewportLayout} collapsable={false}>
-          <ScrollView
-            ref={scrollRef}
-            onScroll={onScroll}
-            scrollEventThrottle={32}
-            scrollEnabled={zoom > 0}
-            onContentSizeChange={restoreAnchor}
-            contentContainerStyle={{ paddingBottom: tabClearance }}
-            showsVerticalScrollIndicator={false}
-          >
-            {rows.map((week, rowIdx) => (
-              <View
-                key={rowIdx}
-                onLayout={(e) => {
-                  rowLayouts.current[rowIdx] = {
-                    y: e.nativeEvent.layout.y,
-                    height: e.nativeEvent.layout.height,
-                  };
-                }}
-                style={[
-                  styles.weekRow,
-                  zoom === 3 ? { minHeight: rowHeight } : { height: rowHeight },
-                  { borderTopColor: theme.colors.border },
-                  styles.weekDivider,
-                ]}
-              >
-                {week.map((d) => {
-                  const inMonth = isSameMonth(d, monthStart);
-                  const today = isToday(d);
-                  const selected = isSameDay(d, selectedDate);
-                  const events = sortEvents([
-                    ...getEventsForDate(d),
-                    ...generateHabitEventsForDate(activeHabits, d),
-                  ]);
-                  const label = [
-                    format(d, 'EEEE d MMMM'),
-                    today ? 'today' : null,
-                    selected ? 'selected' : null,
-                    events.length > 0
-                      ? `${events.length} ${events.length === 1 ? 'event' : 'events'}`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(', ');
-                  const circle = CIRCLE[zoom];
+        <View
+          style={[styles.viewport, !viewportHeight && styles.hidden]}
+          onLayout={onViewportLayout}
+          collapsable={false}
+        >
+          <LayoutAnimationConfig skipEntering>
+            <Animated.ScrollView
+              ref={scrollRef}
+              onScroll={onScroll}
+              scrollEventThrottle={16}
+              scrollEnabled={level > 0}
+              contentContainerStyle={{ paddingBottom: tabClearance }}
+              showsVerticalScrollIndicator={false}
+            >
+              {rows.map((week, rowIdx) => (
+                <WeekRow
+                  key={rowIdx}
+                  z={z}
+                  fill={fillSV}
+                  extra={extras[rowIdx]}
+                  borderColor={theme.colors.border}
+                >
+                  {week.map((d, colIdx) => {
+                    const inMonth = isSameMonth(d, monthStart);
+                    const today = isToday(d);
+                    const selected = isSameDay(d, selectedDate);
+                    const events = eventsByRow[rowIdx][colIdx];
+                    const label = [
+                      format(d, 'EEEE d MMMM'),
+                      today ? 'today' : null,
+                      selected ? 'selected' : null,
+                      events.length > 0
+                        ? `${events.length} ${events.length === 1 ? 'event' : 'events'}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(', ');
 
-                  return (
-                    <Pressable
-                      key={d.toISOString()}
-                      accessibilityRole="button"
-                      accessibilityLabel={label}
-                      accessibilityHint="Opens this day"
-                      onPress={() => handleDayPress(d)}
-                      style={({ pressed }) => [styles.dayCell, pressed && { opacity: 0.6 }]}
-                    >
-                      <View
-                        style={[
-                          styles.dayCircle,
-                          { width: circle, height: circle, borderRadius: circle / 2 },
-                          today && { backgroundColor: theme.colors.primary },
-                          selected &&
-                            !today && {
-                              backgroundColor: theme.colors.primaryLight,
-                              borderWidth: 1.5,
-                              borderColor: theme.colors.primary,
-                            },
-                        ]}
+                    return (
+                      <Pressable
+                        key={d.toISOString()}
+                        accessibilityRole="button"
+                        accessibilityLabel={label}
+                        accessibilityHint="Opens this day"
+                        onPress={() => handleDayPress(d)}
+                        style={({ pressed }) => [styles.dayCell, pressed && { opacity: 0.6 }]}
                       >
-                        <Text
-                          style={[
-                            styles.dayNumber,
-                            {
-                              fontSize: zoom === 0 ? 17 : 15,
-                              color: today
-                                ? theme.colors.onPrimary
-                                : inMonth
-                                ? theme.colors.text
-                                : theme.colors.textTertiary,
-                              fontWeight: today || selected ? '700' : '500',
-                            },
-                          ]}
-                        >
-                          {format(d, 'd')}
-                        </Text>
-                      </View>
+                        <DayNumber z={z}>
+                          <View
+                            style={[
+                              styles.dayCircle,
+                              today && { backgroundColor: theme.colors.primary },
+                              selected &&
+                                !today && {
+                                  backgroundColor: theme.colors.primaryLight,
+                                  borderWidth: 1.5,
+                                  borderColor: theme.colors.primary,
+                                },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.dayNumber,
+                                {
+                                  color: today
+                                    ? theme.colors.onPrimary
+                                    : inMonth
+                                    ? theme.colors.text
+                                    : theme.colors.textTertiary,
+                                  fontWeight: today || selected ? '700' : '500',
+                                },
+                              ]}
+                            >
+                              {format(d, 'd')}
+                            </Text>
+                          </View>
+                        </DayNumber>
 
-                      {events.length > 0 && renderEvents(events, inMonth)}
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ))}
-          </ScrollView>
+                        {events.length > 0 && (
+                          // Keyed by level so the old density fades out over the new one.
+                          <Animated.View
+                            key={level}
+                            entering={FadeIn.duration(180)}
+                            exiting={FadeOut.duration(120)}
+                            style={[styles.cellContent, { opacity: inMonth ? 1 : 0.5 }]}
+                            {...decorative}
+                          >
+                            {renderEvents(events)}
+                          </Animated.View>
+                        )}
+                      </Pressable>
+                    );
+                  })}
+                </WeekRow>
+              ))}
+            </Animated.ScrollView>
+          </LayoutAnimationConfig>
         </View>
       </GestureDetector>
     </View>
   );
+}
+
+function WeekRow({
+  z,
+  fill,
+  extra,
+  borderColor,
+  children,
+}: {
+  z: SharedValue<number>;
+  fill: SharedValue<number>;
+  extra: number;
+  borderColor: string;
+  children: React.ReactNode;
+}) {
+  const style = useAnimatedStyle(
+    () => ({ height: rowHeightAt(z.value, fill.value, extra) }),
+    [extra],
+  );
+  return (
+    <Animated.View style={[styles.weekRow, styles.weekDivider, { borderTopColor: borderColor }, style]}>
+      {children}
+    </Animated.View>
+  );
+}
+
+/** The day number shrinks a touch as the month zooms in, leaving more room for events. */
+function DayNumber({ z, children }: { z: SharedValue<number>; children: React.ReactNode }) {
+  const style = useAnimatedStyle(() => {
+    const t = Math.max(0, Math.min(1, z.value));
+    return { transform: [{ scale: 1 - 0.12 * t }] };
+  });
+  return <Animated.View style={style}>{children}</Animated.View>;
 }
 
 const styles = StyleSheet.create({
@@ -354,6 +510,10 @@ const styles = StyleSheet.create({
   },
   viewport: {
     flex: 1,
+  },
+  hidden: {
+    // Until the viewport is measured the rows don't know their height; don't show a wrong first frame.
+    opacity: 0,
   },
   weekRow: {
     flexDirection: 'row',
@@ -378,15 +538,28 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   dayCircle: {
+    width: CIRCLE,
+    height: CIRCLE,
+    borderRadius: CIRCLE / 2,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 4,
   },
   dayNumber: {
+    fontSize: 17,
     fontVariant: ['tabular-nums'],
+  },
+  cellContent: {
+    // Absolute, so an outgoing density can fade out on top of the incoming one.
+    position: 'absolute',
+    top: HEADER_H,
+    left: 1.5,
+    right: 1.5,
+    bottom: 0,
   },
   dotRow: {
     flexDirection: 'row',
+    justifyContent: 'center',
     gap: 3,
     marginTop: 2,
   },
@@ -394,9 +567,6 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
-  },
-  stack: {
-    alignSelf: 'stretch',
   },
   bar: {
     height: BAR_H,
@@ -409,6 +579,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   chipDetailed: {
+    height: DETAIL_H,
+    overflow: 'hidden',
     borderRadius: 5,
     paddingHorizontal: 3,
     paddingVertical: 3,
