@@ -90,7 +90,14 @@ export default function DayView({ onTimeSlotPress, onEventPress }: DayViewProps)
         <EventBlock event={event} onPress={onEventPress} compact style={styles.allDayChip} />
       )}
       renderEvent={(event, _day, style) => (
-        <EventBlock key={event.id} event={event} onPress={onEventPress} style={[style, styles.event]} />
+        <EventBlock
+          key={event.id}
+          event={event}
+          onPress={onEventPress}
+          // Under ~45 minutes there's no room for a second line.
+          inline={(style.height as number) < 44}
+          style={[style, styles.event, (style.height as number) < 44 && styles.eventShort]}
+        />
       )}
       onTimeSlotPress={onTimeSlotPress}
     />
@@ -131,6 +138,9 @@ const styles = StyleSheet.create({
     marginVertical: 0,
     justifyContent: 'center',
     paddingVertical: 3,
+  },
+  eventShort: {
+    paddingVertical: 2,
   },
   event: {
     marginVertical: 0,

@@ -9,10 +9,12 @@ interface EventBlockProps {
   event: CalendarEvent;
   style?: object;
   compact?: boolean;
+  /** Short events: the time follows the title on one line instead of sitting under it. */
+  inline?: boolean;
   onPress?: (event: CalendarEvent) => void;
 }
 
-export default function EventBlock({ event, style, compact, onPress }: EventBlockProps) {
+export default function EventBlock({ event, style, compact, inline, onPress }: EventBlockProps) {
   const { theme } = useThemeStore();
   const startTime = new Date(event.startTime);
   const endTime = new Date(event.endTime);
@@ -65,17 +67,26 @@ export default function EventBlock({ event, style, compact, onPress }: EventBloc
         ]}
         {...decorative}
       />
-      <View style={styles.content}>
+      <View style={[styles.content, !compact && !inline && styles.contentTop]}>
         <View style={styles.titleRow}>
           {isHabit && (
             <FontAwesome name="refresh" size={10} color={event.color} style={styles.habitIcon} {...decorative} />
           )}
           <Text
-            style={[styles.title, { color: theme.colors.text, flex: 1 }]}
-            numberOfLines={compact ? 1 : 2}
+            style={[styles.title, { color: theme.colors.text, flexShrink: 1 }]}
+            numberOfLines={compact || inline ? 1 : 2}
           >
             {event.title}
           </Text>
+          {inline && !event.allDay && (
+            <Text
+              style={[styles.time, styles.inlineTime, { color: theme.colors.textSecondary }]}
+              numberOfLines={1}
+            >
+              {format(startTime, 'h:mm a')}
+            </Text>
+          )}
+          <View style={styles.spacer} />
           {isAiPlaced && !isGoogle && (
             <FontAwesome name="magic" size={10} color={theme.colors.text} style={styles.aiIcon} {...decorative} />
           )}
@@ -83,7 +94,7 @@ export default function EventBlock({ event, style, compact, onPress }: EventBloc
             <FontAwesome name="google" size={10} color={event.color} style={styles.googleIcon} {...decorative} />
           )}
         </View>
-        {!compact && (
+        {!compact && !inline && (
           <Text style={[styles.time, { color: theme.colors.textSecondary }]}>
             {event.allDay
               ? 'All day'
@@ -111,6 +122,18 @@ const styles = StyleSheet.create({
   content: {
     flex: 1,
     justifyContent: 'center',
+  },
+  contentTop: {
+    // Timed blocks read from the top, like iOS Calendar, rather than floating mid-block.
+    justifyContent: 'flex-start',
+  },
+  inlineTime: {
+    marginTop: 0,
+    marginLeft: 6,
+    flexShrink: 0,
+  },
+  spacer: {
+    flex: 1,
   },
   titleRow: {
     flexDirection: 'row',
