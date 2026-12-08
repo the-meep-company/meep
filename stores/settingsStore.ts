@@ -24,6 +24,8 @@ interface SettingsState {
   /** A preset mesh background, or 'custom' to use customBackgroundUri. */
   glassBackground: GlassBackgroundId | 'custom';
   customBackgroundUri: string | null;
+  /** Profile photo chosen in Meep; overrides the Google photo. Stays on this device. */
+  customAvatarUri: string | null;
   /** Film-grain strength over the wallpaper, 0 (off) to 1. */
   grain: number;
   /** Replace see-through glass with solid surfaces for maximum contrast. */
@@ -43,6 +45,7 @@ interface SettingsState {
   setGlassStyle: (style: GlassStyle) => void;
   setGlassBackground: (background: GlassBackgroundId | 'custom') => void;
   setCustomBackground: (uri: string | null) => void;
+  setCustomAvatar: (uri: string | null) => void;
   setGrain: (grain: number) => void;
   setSolidSurfaces: (v: boolean) => void;
   setTaskCarryOverEnabled: (v: boolean) => void;
@@ -85,6 +88,7 @@ export const useSettingsStore = create<SettingsState>()(
       glassStyle: 'frosted',
       glassBackground: 'midnight',
       customBackgroundUri: null,
+      customAvatarUri: null,
       grain: 0.5,
       solidSurfaces: false,
       taskCarryOverEnabled: true,
@@ -109,6 +113,7 @@ export const useSettingsStore = create<SettingsState>()(
       // Setting a photo selects it; clearing it falls back to the default preset.
       setCustomBackground: (uri) =>
         set(uri ? { customBackgroundUri: uri, glassBackground: 'custom' } : { customBackgroundUri: null, glassBackground: 'midnight' }),
+      setCustomAvatar: (uri) => set({ customAvatarUri: uri }),
       setGrain: (grain) => set({ grain: Math.max(0, Math.min(1, grain)) }),
       setSolidSurfaces: (v) => set({ solidSurfaces: v }),
       setTaskCarryOverEnabled: (v) => set({ taskCarryOverEnabled: v }),
@@ -143,6 +148,7 @@ export const useSettingsStore = create<SettingsState>()(
         glassStyle: state.glassStyle,
         glassBackground: state.glassBackground,
         customBackgroundUri: state.customBackgroundUri,
+        customAvatarUri: state.customAvatarUri,
         grain: state.grain,
         solidSurfaces: state.solidSurfaces,
         taskCarryOverEnabled: state.taskCarryOverEnabled,

@@ -27,7 +27,8 @@ import ItemEditModal from '@/components/braindump/ItemEditModal';
 import ScheduleConfirmModal from '@/components/scheduling/ScheduleConfirmModal';
 import GlassBackground from '@/components/common/GlassBackground';
 import { useTabBarClearance } from '@/components/navigation/FloatingTabBar';
-import ScreenHeader, { GlowAvatar } from '@/components/ui/ScreenHeader';
+import ScreenHeader from '@/components/ui/ScreenHeader';
+import UserAvatar from '@/components/ui/UserAvatar';
 import IconButton from '@/components/ui/IconButton';
 import { useSurfaceStyle } from '@/components/ui/surface';
 import { SurfaceGlass } from '@/components/common/GlassCard';
@@ -383,7 +384,7 @@ export default function MeepScreen() {
       ) : screenMode === 'review' ? (
         <ScreenHeader
           title={companionName}
-          left={<GlowAvatar initial={companionName || 'M'} />}
+          left={<UserAvatar />}
           right={
             <IconButton
               icon="plus"

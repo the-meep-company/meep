@@ -3,8 +3,8 @@ import { addDays, format, isSameMonth, startOfWeek } from 'date-fns';
 import { useThemeStore } from '@/stores/themeStore';
 import { useCalendarStore } from '@/stores/calendarStore';
 import { useSyncStore } from '@/stores/syncStore';
-import { useSettingsStore } from '@/stores/settingsStore';
-import ScreenHeader, { GlowAvatar } from '@/components/ui/ScreenHeader';
+import ScreenHeader from '@/components/ui/ScreenHeader';
+import UserAvatar from '@/components/ui/UserAvatar';
 import IconButton from '@/components/ui/IconButton';
 import PillTabs from '@/components/ui/PillTabs';
 import { DisplayTitle } from '@/components/ui/Typography';
@@ -50,7 +50,6 @@ export default function CalendarHeader() {
   const { currentView, selectedDate, dayColumns, setView, goBack, goForward, goToToday } =
     useCalendarStore();
   const { syncState, googleCalendars } = useSyncStore();
-  const companionName = useSettingsStore((s) => s.companionName);
   const syncing = googleCalendars.length > 0 && syncState.isSyncing;
   const { lead, title } = rangeTitle(currentView, selectedDate, dayColumns);
 
@@ -58,7 +57,7 @@ export default function CalendarHeader() {
     <View>
       <ScreenHeader
         title="Calendar"
-        left={<GlowAvatar initial={companionName || 'M'} />}
+        left={<UserAvatar />}
         right={
           <IconButton
             icon="calendar-check-o"

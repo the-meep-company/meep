@@ -217,6 +217,8 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   signOut: async () => {
     await AsyncStorage.multiRemove([GOOGLE_TOKEN_KEY, GUEST_KEY]);
     await supabase.auth.signOut();
+    // The custom photo belongs to this account, not the next person to sign in here.
+    useSettingsStore.getState().setCustomAvatar(null);
     set({ user: null, session: null, googleToken: null, isGuest: false });
   },
 

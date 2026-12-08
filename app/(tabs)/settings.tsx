@@ -8,7 +8,8 @@ import { useSyncStore } from '@/stores/syncStore';
 import GlassBackground from '@/components/common/GlassBackground';
 import { SettingsGroup, SettingsRow, SettingsSection } from '@/components/ui/Settings';
 import { DisplayTitle } from '@/components/ui/Typography';
-import ScreenHeader, { GlowAvatar } from '@/components/ui/ScreenHeader';
+import ScreenHeader from '@/components/ui/ScreenHeader';
+import UserAvatar from '@/components/ui/UserAvatar';
 import { useTabBarClearance } from '@/components/navigation/FloatingTabBar';
 import { getBackgroundPreset } from '@/lib/backgrounds';
 import { timeZoneCity } from '@/lib/timezones';
@@ -55,7 +56,7 @@ export default function SettingsScreen() {
             testID="settings-account"
             title={user ? user.email ?? 'Signed in' : 'Guest mode'}
             description={user ? 'Synced across your devices' : 'Sign in to sync across devices'}
-            left={<GlowAvatar initial={user?.email ?? companionName} />}
+            left={<UserAvatar />}
             onPress={open('account')}
           />
         </SettingsGroup>
